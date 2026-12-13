@@ -24,8 +24,13 @@
 
 mod ebs;
 mod eip;
+mod eks;
 mod elb;
+mod kms;
+mod logs;
+mod nat;
 pub mod rightsizing;
+mod s3;
 mod snapshots;
 pub mod stats;
 
@@ -41,8 +46,13 @@ use crate::usage::UsageFamily;
 
 pub use ebs::{Gp2ToGp3, UnattachedVolume, volume_monthly_cost};
 pub use eip::UnassociatedElasticIp;
+pub use eks::{EksExtendedSupport, IdleEksCluster};
 pub use elb::IdleLoadBalancer;
+pub use kms::S3SseKmsWithoutBucketKey;
+pub use logs::{LogGroupInfiniteRetention, LogIngestionSpike};
+pub use nat::NatGatewayMissingEndpoint;
 pub use rightsizing::{Ec2Rightsizing, OldGenerationInstance, RdsRightsizing};
+pub use s3::S3NoLifecycle;
 pub use snapshots::OrphanedSnapshot;
 
 /// Bytes per GB as AWS bills it (GiB).
@@ -116,7 +126,14 @@ impl DetectorRegistry {
             .register(IdleLoadBalancer)
             .register(Ec2Rightsizing)
             .register(RdsRightsizing)
-            .register(OldGenerationInstance);
+            .register(OldGenerationInstance)
+            .register(NatGatewayMissingEndpoint)
+            .register(IdleEksCluster)
+            .register(EksExtendedSupport)
+            .register(LogIngestionSpike)
+            .register(LogGroupInfiniteRetention)
+            .register(S3NoLifecycle)
+            .register(S3SseKmsWithoutBucketKey);
         r
     }
 
@@ -214,6 +231,19 @@ pub(crate) mod testutil {
             label: None,
             points: (0..hours)
                 .map(|h| (now() - Duration::hours(hours - h), f(h)))
+                .collect(),
+        }
+    }
+
+    pub fn daily(id: &str, values: &[f64]) -> MetricSeries {
+        let n = values.len() as i64;
+        MetricSeries {
+            id: id.into(),
+            label: None,
+            points: values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (now() - Duration::days(n - i as i64), *v))
                 .collect(),
         }
     }
