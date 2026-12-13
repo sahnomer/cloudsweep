@@ -1,0 +1,42 @@
+# cloudsweep configuration. Copy to ./cloudsweep.toml (picked up automatically) or pass
+# --config / CLOUDSWEEP_CONFIG. Every key is optional; the values below are the defaults
+# unless marked "example".
+
+[ignore]
+# Resources tagged with this key are skipped. Value "true" skips every detector; a comma list
+# ("gp2-to-gp3,ec2-rightsizing") skips only those detectors.
+tag_key = "cloudsweep:ignore"
+# example: ids or names, `*` wildcards allowed
+resource_ids = ["vol-0123456789abcdef0", "snap-golden-*", "/aws/lambda/legacy-*"]
+# example: turn detectors off entirely
+detectors = ["old-generation-instance"]
+# example: accounts / regions never reported
+accounts = []
+regions = []
+
+[ignore.tags]
+# example: skip anything carrying these tags ("*" = any value)
+"aws:cloudformation:stack-name" = "StackSet-security-baseline-*"
+"backup-policy" = "*"
+
+[thresholds]
+lookback_days = 14
+min_metric_hours = 72
+cpu_idle_p95 = 5.0
+cpu_oversized_p95 = 30.0
+unattached_volume_grace_days = 7
+orphan_snapshot_min_age_days = 7
+snapshot_incremental_ratio = 0.1
+idle_lb_requests = 100.0
+nat_heavy_gb_month = 100.0
+nat_s3_share = 0.5
+log_min_stored_gib = 10.0
+log_target_retention_days = 30
+log_spike_ratio = 3.0
+log_spike_min_monthly_cost = 25.0
+s3_min_size_gib = 100.0
+s3_cold_share = 0.5
+
+[report]
+min_monthly_savings = 1.0
+spike_top_n = 5
