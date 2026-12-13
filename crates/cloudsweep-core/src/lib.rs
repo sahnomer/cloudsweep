@@ -15,14 +15,19 @@
 
 pub mod config;
 pub mod detectors;
+pub mod engine;
 pub mod finding;
+pub mod hints;
 pub mod iac;
 pub mod inventory;
 pub mod model;
 pub mod pricing;
+pub mod render;
+pub mod spike;
 pub mod usage;
 
 pub use config::Config;
+pub use engine::{ScanReport, Scanner};
 pub use finding::{Confidence, Finding, Risk};
 pub use inventory::{AwsInventory, CollectOptions, collect};
 pub use model::Inventory;

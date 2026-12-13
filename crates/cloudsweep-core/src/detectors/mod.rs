@@ -153,6 +153,20 @@ impl DetectorRegistry {
         self.detectors.iter().map(AsRef::as_ref)
     }
 
+    /// Which detectors (by id) cover each usage family, skipping `disabled` ids.
+    pub fn coverage(&self, disabled: &[String]) -> crate::spike::Coverage {
+        let mut c = crate::spike::Coverage::default();
+        for d in self
+            .iter()
+            .filter(|d| !disabled.iter().any(|x| x == d.id()))
+        {
+            for f in d.covers() {
+                c.add(*f, d.id());
+            }
+        }
+        c
+    }
+
     pub fn len(&self) -> usize {
         self.detectors.len()
     }
