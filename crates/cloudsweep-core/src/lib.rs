@@ -21,6 +21,7 @@ pub mod hints;
 pub mod iac;
 pub mod inventory;
 pub mod model;
+pub mod plan;
 pub mod pricing;
 pub mod render;
 pub mod spike;
