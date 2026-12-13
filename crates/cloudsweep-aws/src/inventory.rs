@@ -509,7 +509,8 @@ impl AwsInventory for LiveInventory {
 
     async fn get_cost_and_usage(&self, start: NaiveDate, end: NaiveDate) -> InvResult<CostReport> {
         use aws_sdk_costexplorer::types::{
-            DateInterval, Granularity, GroupDefinition, GroupDefinitionType,
+            DateInterval, Dimension, DimensionValues, Expression, Granularity, GroupDefinition,
+            GroupDefinitionType,
         };
         const OP: &str = "ce:GetCostAndUsage";
         // Cost Explorer is a global service served from us-east-1.
@@ -528,6 +529,23 @@ impl AwsInventory for LiveInventory {
                 .key(key)
                 .build()
         };
+        // Spike analysis is about usage, not about how the bill was paid. Credits (promotional,
+        // Activate, migration) and refunds are booked against the same service/usage-type lines,
+        // so without this filter an account living on credits nets every line to ~$0 and the
+        // spike explainer sees nothing. Found on a real credit-funded account.
+        let usage_only = Expression::builder()
+            .not(
+                Expression::builder()
+                    .dimensions(
+                        DimensionValues::builder()
+                            .key(Dimension::RecordType)
+                            .values("Credit")
+                            .values("Refund")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
         let mut periods: BTreeMap<NaiveDate, CostPeriod> = BTreeMap::new();
         let mut currency = String::new();
         let mut token: Option<String> = None;
@@ -536,6 +554,7 @@ impl AwsInventory for LiveInventory {
                 .get_cost_and_usage()
                 .time_period(interval.clone())
                 .granularity(Granularity::Monthly)
+                .filter(usage_only.clone())
                 .metrics("UnblendedCost")
                 .group_by(group("SERVICE"))
                 .group_by(group("USAGE_TYPE"))
