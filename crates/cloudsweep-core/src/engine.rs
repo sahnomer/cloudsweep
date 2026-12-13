@@ -156,6 +156,34 @@ impl Scanner {
                 ));
             }
         }
+        // Detectors skip resources they cannot price. Say so: on a real account the skipped
+        // instance was the most expensive one (r7i.2xlarge, missing from the built-in table).
+        let mut unpriced: BTreeMap<String, usize> = BTreeMap::new();
+        for i in inventory.instances.iter().filter(|i| i.state == "running") {
+            if pricing.ec2_monthly(&i.region, &i.instance_type).is_none() {
+                *unpriced.entry(i.instance_type.clone()).or_default() += 1;
+            }
+        }
+        for d in &inventory.db_instances {
+            if pricing
+                .rds_monthly(&d.region, &d.class, d.multi_az)
+                .is_none()
+            {
+                *unpriced.entry(d.class.clone()).or_default() += 1;
+            }
+        }
+        if !unpriced.is_empty() {
+            let list = unpriced
+                .iter()
+                .map(|(t, n)| format!("{t} x{n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            warnings.push(format!(
+                "no price for {list} in {}: rightsizing and idle checks skipped these; \
+                 rerun with --pricing-api for exact prices",
+                pricing.info().name
+            ));
+        }
 
         ScanReport {
             tool: "cloudsweep".to_owned(),
@@ -221,6 +249,24 @@ mod tests {
             volume("vol-plain", VolumeType::Gp2, 50, "available", 30),
         ];
         inv
+    }
+
+    #[test]
+    fn unpriced_running_instances_are_reported_not_silently_skipped() {
+        let mut inv = Inventory::empty(now());
+        inv.regions = vec![REGION.into()];
+        let mut odd = instance("i-odd", "x9z.48xlarge");
+        odd.state = "running".into();
+        inv.instances = vec![odd];
+        let report = Scanner::new(Config::default()).scan(&inv, &PriceTable::embedded());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("x9z.48xlarge x1") && w.contains("--pricing-api")),
+            "{:?}",
+            report.warnings
+        );
     }
 
     #[test]
