@@ -1,0 +1,30 @@
+[package]
+name = "cloudsweep-aws"
+description = "Live, read-only AWS inventory and Pricing API provider for cloudsweep (aws-sdk-rust)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cloudsweep-core.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+aws-config.workspace = true
+aws-sdk-ec2.workspace = true
+aws-sdk-elasticloadbalancingv2.workspace = true
+aws-sdk-rds.workspace = true
+aws-sdk-eks.workspace = true
+aws-sdk-cloudwatch.workspace = true
+aws-sdk-cloudwatchlogs.workspace = true
+aws-sdk-s3.workspace = true
+aws-sdk-costexplorer.workspace = true
+aws-sdk-sts.workspace = true
+aws-sdk-pricing.workspace = true
+aws-smithy-types.workspace = true
+
+[lints]
+workspace = true
