@@ -14,6 +14,7 @@
 //! lives in `cloudsweep-aws`.
 
 pub mod config;
+pub mod detectors;
 pub mod finding;
 pub mod iac;
 pub mod inventory;
