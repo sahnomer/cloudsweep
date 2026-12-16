@@ -316,11 +316,13 @@ pub fn plan_metric_queries(inv: &Inventory, account_id: &str, region: &str) -> V
         .iter()
         .filter(|i| here(&i.account_id, &i.region) && i.state == "running")
     {
-        q.push(MetricQuery::new(
-            MetricKind::Ec2CpuUtilization,
-            &i.instance_id,
-            vec![("InstanceId", &i.instance_id)],
-        ));
+        for kind in [MetricKind::Ec2CpuUtilization, MetricKind::Ec2CpuPeak] {
+            q.push(MetricQuery::new(
+                kind,
+                &i.instance_id,
+                vec![("InstanceId", &i.instance_id)],
+            ));
+        }
     }
     for db in inv
         .db_instances
@@ -330,6 +332,7 @@ pub fn plan_metric_queries(inv: &Inventory, account_id: &str, region: &str) -> V
         let id = db.db_instance_identifier.as_str();
         for kind in [
             MetricKind::RdsCpuUtilization,
+            MetricKind::RdsCpuPeak,
             MetricKind::RdsDatabaseConnections,
         ] {
             q.push(MetricQuery::new(

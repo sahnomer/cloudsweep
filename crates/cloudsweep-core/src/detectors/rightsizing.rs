@@ -77,27 +77,64 @@ fn rds_engine_supports_graviton(engine: &str) -> bool {
         .any(|e| engine.starts_with(e))
 }
 
+const EC2_CPU: (MetricKind, MetricKind) = (MetricKind::Ec2CpuUtilization, MetricKind::Ec2CpuPeak);
+const RDS_CPU: (MetricKind, MetricKind) = (MetricKind::RdsCpuUtilization, MetricKind::RdsCpuPeak);
+
 #[derive(Debug, Clone, PartialEq)]
 struct CpuProfile {
+    /// p95 of the hourly averages.
     p95: f64,
-    max: f64,
+    /// Highest datapoint seen, or the highest hourly average when `peak_measured` is false.
+    peak: f64,
+    peak_measured: bool,
     hours: usize,
+}
+
+impl CpuProfile {
+    fn evidence(&self) -> String {
+        format!(
+            "CPU p95 {:.1}% (hourly average), {} {:.1}%, over {} hourly datapoints",
+            self.p95,
+            if self.peak_measured {
+                "peak"
+            } else {
+                "highest hourly average"
+            },
+            self.peak,
+            self.hours
+        )
+    }
+
+    /// `high` only with a full window *and* a measured peak: averages alone hide bursts.
+    fn confidence(&self, ctx: &DetectContext<'_>, high: Confidence) -> Confidence {
+        let c = coverage_confidence(ctx, self.hours, high);
+        if self.peak_measured {
+            c
+        } else {
+            c.min(Confidence::Medium)
+        }
+    }
 }
 
 fn cpu_profile(
     ctx: &DetectContext<'_>,
     acct: &str,
     region: &str,
-    kind: MetricKind,
+    (average, peak): (MetricKind, MetricKind),
     id: &str,
 ) -> Option<CpuProfile> {
-    let values = ctx.metric(acct, region, kind, id)?.values();
+    let values = ctx.metric(acct, region, average, id)?.values();
     if values.len() < ctx.thresholds.min_metric_hours {
         return None;
     }
+    let measured = ctx
+        .metric(acct, region, peak, id)
+        .and_then(|s| max(&s.values()));
+    let highest_average = max(&values)?;
     Some(CpuProfile {
         p95: percentile(&values, 95.0)?,
-        max: max(&values)?,
+        peak: measured.map_or(highest_average, |m| m.max(highest_average)),
+        peak_measured: measured.is_some(),
         hours: values.len(),
     })
 }
@@ -167,7 +204,7 @@ impl Detector for Ec2Rightsizing {
     }
 
     fn summary(&self) -> &'static str {
-        "Running EC2 instances idle or oversized by 14-day CPU p95 (with Graviton targets)"
+        "Running EC2 instances idle or oversized by 14-day CPU p95 and peak (with Graviton targets)"
     }
 
     fn detect(&self, ctx: &DetectContext<'_>) -> Vec<Finding> {
@@ -178,32 +215,28 @@ impl Detector for Ec2Rightsizing {
             // ASG / EKS members are sized at the group level (see idle-eks-cluster).
             .filter(|i| i.autoscaling_group().is_none() && i.eks_cluster().is_none())
             .filter_map(|i| {
-                let cpu = cpu_profile(ctx, &i.account_id, &i.region, MetricKind::Ec2CpuUtilization, &i.instance_id)?;
+                let cpu = cpu_profile(ctx, &i.account_id, &i.region, EC2_CPU, &i.instance_id)?;
                 let cost = ctx.pricing.ec2_monthly(&i.region, &i.instance_type)?;
                 let t = ctx.thresholds;
                 let windows = i
                     .platform_details
                     .as_deref()
                     .is_some_and(|p| p.contains("Windows"));
-                let evidence = format!(
-                    "CPU p95 {:.1}%, max {:.1}% over {} hourly datapoints",
-                    cpu.p95, cpu.max, cpu.hours
-                );
                 let b = FindingBuilder::new(self.id(), Self::instance_ref(i), String::new())
-                    .evidence(evidence)
+                    .evidence(cpu.evidence())
                     .evidence(format!("{} at {}/mo on-demand", i.instance_type, fmt_usd(cost)))
                     .driver(CostDriver::with_detail(UsageFamily::Ec2Instance, &i.instance_type))
                     .tags(&i.tags);
 
-                if cpu.p95 <= t.cpu_idle_p95 {
+                if cpu.p95 <= t.cpu_idle_p95 && cpu.peak <= t.cpu_idle_peak {
                     let mut f = b
                         .explanation(
-                            "CPU has stayed near zero for the whole window: the instance does no \
+                            "CPU has stayed near zero for the whole window, bursts included: the instance does no \
                              meaningful work. Stopping it removes the compute charge; EBS storage \
                              is still billed until the volumes are deleted.",
                         )
                         .cost(cost, cost)
-                        .confidence(coverage_confidence(ctx, cpu.hours, Confidence::High))
+                        .confidence(cpu.confidence(ctx, Confidence::High))
                         .risk(Risk::Medium)
                         .remediation(
                             "Create an AMI backup, then stop (later terminate) the instance",
@@ -222,7 +255,7 @@ impl Detector for Ec2Rightsizing {
                     );
                     return Some(f);
                 }
-                if cpu.p95 <= t.cpu_oversized_p95 {
+                if cpu.p95 <= t.cpu_oversized_p95 && cpu.peak <= t.cpu_oversized_peak {
                     let (target, new_cost) =
                         downsize_target(ctx, &i.region, &i.instance_type, false, !windows, false)?;
                     let graviton = split_type(&target)
@@ -238,7 +271,7 @@ impl Detector for Ec2Rightsizing {
                             }
                         ))
                         .cost(cost, cost - new_cost)
-                        .confidence(coverage_confidence(ctx, cpu.hours, Confidence::Medium))
+                        .confidence(cpu.confidence(ctx, Confidence::Medium))
                         .risk(if graviton { Risk::Medium } else { Risk::Low })
                         .remediation(
                             format!("Resize {} -> {target}", i.instance_type),
@@ -297,7 +330,7 @@ impl Detector for RdsRightsizing {
     }
 
     fn summary(&self) -> &'static str {
-        "RDS instances with no connections, or CPU p95 low enough to downsize (Graviton targets)"
+        "RDS instances with no connections, or CPU p95 and peak low enough to downsize (Graviton targets)"
     }
 
     fn detect(&self, ctx: &DetectContext<'_>) -> Vec<Finding> {
@@ -307,17 +340,14 @@ impl Detector for RdsRightsizing {
             .filter(|d| d.status == "available")
             .filter_map(|d| {
                 let id = &d.db_instance_identifier;
-                let cpu = cpu_profile(ctx, &d.account_id, &d.region, MetricKind::RdsCpuUtilization, id)?;
+                let cpu = cpu_profile(ctx, &d.account_id, &d.region, RDS_CPU, id)?;
                 let max_conn = ctx
                     .metric(&d.account_id, &d.region, MetricKind::RdsDatabaseConnections, id)
                     .and_then(|s| max(&s.values()));
                 let cost = ctx.pricing.rds_monthly(&d.region, &d.class, d.multi_az)?;
                 let t = ctx.thresholds;
                 let b = FindingBuilder::new(self.id(), Self::db_ref(d), String::new())
-                    .evidence(format!(
-                        "CPU p95 {:.1}%, max {:.1}% over {} hourly datapoints",
-                        cpu.p95, cpu.max, cpu.hours
-                    ))
+                    .evidence(cpu.evidence())
                     .evidence(format!(
                         "{} {}{} at {}/mo",
                         d.class,
@@ -333,7 +363,7 @@ impl Detector for RdsRightsizing {
                         .evidence(format!("0 database connections in {} days", t.lookback_days))
                         .explanation("Nobody has connected to this database during the whole window.")
                         .cost(cost, cost)
-                        .confidence(coverage_confidence(ctx, cpu.hours, Confidence::High))
+                        .confidence(cpu.confidence(ctx, Confidence::High))
                         .risk(Risk::High)
                         .remediation(
                             "Take a final snapshot and stop (or delete) the instance",
@@ -349,7 +379,7 @@ impl Detector for RdsRightsizing {
                     );
                     return Some(f);
                 }
-                if cpu.p95 <= t.cpu_oversized_p95 {
+                if cpu.p95 <= t.cpu_oversized_p95 && cpu.peak <= t.cpu_oversized_peak {
                     let graviton_ok = rds_engine_supports_graviton(&d.engine);
                     let (target, new_cost) =
                         downsize_target(ctx, &d.region, &d.class, true, graviton_ok, d.multi_az)?;
@@ -359,7 +389,7 @@ impl Detector for RdsRightsizing {
                             t.cpu_oversized_p95
                         ))
                         .cost(cost, cost - new_cost)
-                        .confidence(coverage_confidence(ctx, cpu.hours, Confidence::Medium))
+                        .confidence(cpu.confidence(ctx, Confidence::Medium))
                         .risk(Risk::Medium)
                         .remediation(
                             format!("Modify the instance class {} -> {target}", d.class),
@@ -597,11 +627,56 @@ mod tests {
         );
     }
 
+    /// One hour with a burst to `peak`, otherwise flat.
+    fn with_peak(inv: &mut Inventory, kind: MetricKind, id: &str, peak: f64) {
+        inv.metrics.insert(
+            ACCT,
+            REGION,
+            hourly(&crate::model::metric_query_id(kind, id), 14 * 24, |h| {
+                if h == 100 { peak } else { 1.5 }
+            }),
+        );
+    }
+
+    #[test]
+    fn low_average_with_bursts_is_not_idle() {
+        // A small self-hosted database: 0.5% on average, 40% when it is queried.
+        let mut inv = Inventory::empty(now());
+        inv.instances = vec![instance("i-db", "t3.small")];
+        with_cpu(&mut inv, "i-db", 0.5);
+        with_peak(&mut inv, MetricKind::Ec2CpuPeak, "i-db", 40.0);
+        let f = run(&Ec2Rightsizing, &inv);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].title.starts_with("Oversized"), "{}", f[0].title);
+        assert!(
+            !f[0]
+                .remediation
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::StopInstance { .. }))
+        );
+
+        // 90% would not fit in half the vCPUs either: nothing to recommend.
+        with_peak(&mut inv, MetricKind::Ec2CpuPeak, "i-db", 90.0);
+        assert!(run(&Ec2Rightsizing, &inv).is_empty());
+    }
+
+    #[test]
+    fn idle_without_a_measured_peak_is_only_medium_confidence() {
+        let mut inv = Inventory::empty(now());
+        inv.instances = vec![instance("i-idle", "m5.xlarge")];
+        with_cpu(&mut inv, "i-idle", 1.0);
+        let f = run(&Ec2Rightsizing, &inv);
+        assert_eq!(f[0].confidence, Confidence::Medium);
+        assert!(f[0].evidence[0].contains("highest hourly average"));
+    }
+
     #[test]
     fn idle_instance_is_stopped_with_ami() {
         let mut inv = Inventory::empty(now());
         inv.instances = vec![instance("i-idle", "m5.xlarge")];
         with_cpu(&mut inv, "i-idle", 1.0);
+        with_peak(&mut inv, MetricKind::Ec2CpuPeak, "i-idle", 4.0);
         let f = run(&Ec2Rightsizing, &inv);
         assert_eq!(f.len(), 1);
         assert!(f[0].title.starts_with("Idle EC2 instance i-idle"));

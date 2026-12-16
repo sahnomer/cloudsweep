@@ -1,6 +1,6 @@
 //! EKS: idle/forgotten clusters and clusters paying for extended support.
 
-use super::stats::percentile;
+use super::stats::{max, percentile};
 use super::{DetectContext, Detector, volume_monthly_cost};
 use crate::finding::{
     Action, Confidence, CostDriver, Finding, FindingBuilder, ResourceKind, ResourceRef, Risk,
@@ -202,7 +202,13 @@ impl Detector for IdleEksCluster {
                 let all_idle = !nodes.is_empty()
                     && c.fargate_profiles.is_empty()
                     && node_p95.len() == nodes.len()
-                    && node_p95.iter().all(|(_, p)| *p <= ctx.thresholds.cpu_idle_p95);
+                    && node_p95.iter().all(|(_, p)| *p <= ctx.thresholds.cpu_idle_p95)
+                    // A node that bursts (cron jobs, CI) is in use, however low its average.
+                    && nodes.iter().all(|n| {
+                        ctx.metric(&n.account_id, &n.region, MetricKind::Ec2CpuPeak, &n.instance_id)
+                            .and_then(|s| max(&s.values()))
+                            .is_none_or(|peak| peak <= ctx.thresholds.cpu_idle_peak)
+                    });
                 if !empty && !all_idle {
                     return None;
                 }
@@ -508,6 +514,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_bursting_node_keeps_the_cluster_off_the_idle_list() {
+        let mut inv = Inventory::empty(now());
+        inv.eks_clusters = vec![cluster("1.34", 1)];
+        let mut n = instance("i-n1", "m5.xlarge");
+        n.tags = tags(&[
+            ("eks:cluster-name", "dev-sandbox"),
+            ("eks:nodegroup-name", "ng-default"),
+        ]);
+        inv.instances.push(n);
+        let mut cpu = |kind, f: fn(i64) -> f64| {
+            let id = metric_query_id(kind, "i-n1");
+            inv.metrics.insert(ACCT, REGION, hourly(&id, 336, f));
+        };
+        cpu(MetricKind::Ec2CpuUtilization, |_| 1.5);
+        // A nightly batch job.
+        cpu(
+            MetricKind::Ec2CpuPeak,
+            |h| if h % 24 == 2 { 85.0 } else { 2.0 },
+        );
+        assert!(run(&IdleEksCluster, &inv).is_empty());
     }
 
     #[test]

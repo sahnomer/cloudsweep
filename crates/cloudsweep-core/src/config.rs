@@ -146,8 +146,13 @@ pub struct Thresholds {
     pub min_metric_hours: usize,
     /// CPU p95 (%) at or below which an instance is idle.
     pub cpu_idle_p95: f64,
+    /// An instance whose CPU ever peaked above this (%) is lightly used, not idle.
+    pub cpu_idle_peak: f64,
     /// CPU p95 (%) at or below which an instance is oversized (one size down).
     pub cpu_oversized_p95: f64,
+    /// CPU peak (%) above which no downsizing is suggested: one size down halves the vCPUs,
+    /// so a higher peak would not fit.
+    pub cpu_oversized_peak: f64,
     /// Volumes `available` for fewer days than this get medium confidence (may be in transit).
     pub unattached_volume_grace_days: i64,
     /// Snapshots younger than this are never reported as orphaned.
@@ -180,7 +185,9 @@ impl Default for Thresholds {
             lookback_days: 14,
             min_metric_hours: 72,
             cpu_idle_p95: 5.0,
+            cpu_idle_peak: 20.0,
             cpu_oversized_p95: 30.0,
+            cpu_oversized_peak: 50.0,
             unattached_volume_grace_days: 7,
             orphan_snapshot_min_age_days: 7,
             snapshot_incremental_ratio: 0.1,

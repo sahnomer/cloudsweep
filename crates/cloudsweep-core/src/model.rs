@@ -400,7 +400,11 @@ impl ChangeEvent {
 #[serde(rename_all = "snake_case")]
 pub enum MetricKind {
     Ec2CpuUtilization,
+    /// Highest datapoint of each hour. An hourly average hides short bursts.
+    Ec2CpuPeak,
     RdsCpuUtilization,
+    /// Highest datapoint of each hour, like [`MetricKind::Ec2CpuPeak`].
+    RdsCpuPeak,
     RdsDatabaseConnections,
     AlbRequestCount,
     NlbNewFlowCount,
@@ -418,8 +422,8 @@ pub enum MetricKind {
 impl MetricKind {
     pub fn namespace(self) -> &'static str {
         match self {
-            Self::Ec2CpuUtilization => "AWS/EC2",
-            Self::RdsCpuUtilization | Self::RdsDatabaseConnections => "AWS/RDS",
+            Self::Ec2CpuUtilization | Self::Ec2CpuPeak => "AWS/EC2",
+            Self::RdsCpuUtilization | Self::RdsCpuPeak | Self::RdsDatabaseConnections => "AWS/RDS",
             Self::AlbRequestCount => "AWS/ApplicationELB",
             Self::NlbNewFlowCount => "AWS/NetworkELB",
             Self::NatBytesInFromSource | Self::NatBytesInFromDestination => "AWS/NATGateway",
@@ -431,7 +435,10 @@ impl MetricKind {
 
     pub fn metric_name(self) -> &'static str {
         match self {
-            Self::Ec2CpuUtilization | Self::RdsCpuUtilization => "CPUUtilization",
+            Self::Ec2CpuUtilization
+            | Self::Ec2CpuPeak
+            | Self::RdsCpuUtilization
+            | Self::RdsCpuPeak => "CPUUtilization",
             Self::RdsDatabaseConnections => "DatabaseConnections",
             Self::AlbRequestCount => "RequestCount",
             Self::NlbNewFlowCount => "NewFlowCount",
@@ -451,7 +458,7 @@ impl MetricKind {
             Self::Ec2CpuUtilization | Self::RdsCpuUtilization | Self::S3BucketSizeStandard => {
                 "Average"
             }
-            Self::RdsDatabaseConnections => "Maximum",
+            Self::Ec2CpuPeak | Self::RdsCpuPeak | Self::RdsDatabaseConnections => "Maximum",
             _ => "Sum",
         }
     }
@@ -459,9 +466,11 @@ impl MetricKind {
     /// Period in seconds. CPU is hourly so a p95 is meaningful; volume metrics are daily.
     pub fn period_secs(self) -> i32 {
         match self {
-            Self::Ec2CpuUtilization | Self::RdsCpuUtilization | Self::RdsDatabaseConnections => {
-                3600
-            }
+            Self::Ec2CpuUtilization
+            | Self::Ec2CpuPeak
+            | Self::RdsCpuUtilization
+            | Self::RdsCpuPeak
+            | Self::RdsDatabaseConnections => 3600,
             _ => 86_400,
         }
     }
@@ -469,7 +478,9 @@ impl MetricKind {
     fn id_prefix(self) -> &'static str {
         match self {
             Self::Ec2CpuUtilization => "ec2cpu",
+            Self::Ec2CpuPeak => "ec2cpupeak",
             Self::RdsCpuUtilization => "rdscpu",
+            Self::RdsCpuPeak => "rdscpupeak",
             Self::RdsDatabaseConnections => "rdsconn",
             Self::AlbRequestCount => "albreq",
             Self::NlbNewFlowCount => "nlbflows",
