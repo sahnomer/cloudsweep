@@ -93,7 +93,7 @@ Detectors run synchronously over a normalized `Inventory` snapshot. That makes t
 
 ## Quickstart
 
-Build (Rust 1.85+):
+Build (Rust 1.94.1+):
 
 ```bash
 cargo build --release
@@ -204,11 +204,11 @@ Most `Describe*`/`List*` calls are free. Two APIs are not:
 | `orphaned-ebs-snapshot` | snapshot whose volume or AMI is gone; skips AMI-backing, AWS Backup and DLM snapshots | chain position (full vs incremental estimate) | delete (or archive) |
 | `unassociated-elastic-ip` | Elastic IP not attached ($3.65/mo public IPv4) | empty association/ENI | release |
 | `idle-load-balancer` | ALB/NLB with no targets or ~0 requests | targets, 14-day RequestCount / NewFlowCount | back up listeners, delete |
-| `ec2-rightsizing` | idle or oversized instance; skips ASG and EKS members | CPU p95/max over 14 days | AMI then stop, or resize (Graviton target) |
-| `rds-rightsizing` | DB with 0 connections or low CPU | DatabaseConnections, CPU p95 | stop, or modify class |
+| `ec2-rightsizing` | idle or oversized instance; skips ASG and EKS members | CPU p95 and peak (CloudWatch `Maximum`) over 14 days | AMI then stop, or resize (Graviton target) |
+| `rds-rightsizing` | DB with 0 connections, or low average **and** low peak CPU | DatabaseConnections, CPU p95 and peak | stop, or modify class |
 | `old-generation-instance` | t2/m4/c4/r4 and similar previous-generation families | price of the current-generation equivalent | change type / class |
 | `nat-gateway-missing-gateway-endpoint` | NAT gateway carrying heavy traffic in a VPC with no free S3/DynamoDB gateway endpoint | NAT bytes, route tables, endpoints | `create-vpc-endpoint` on the NAT route tables |
-| `idle-eks-cluster` | empty or idle cluster (control plane, nodes, node volumes) | node CPU p95, age, `env` tag | back up, delete node groups, then the cluster |
+| `idle-eks-cluster` | empty or idle cluster (control plane, nodes, node volumes) | node CPU p95 and peak, age, `env` tag | back up, delete node groups, then the cluster |
 | `eks-extended-support` | Kubernetes version billed at extended-support rates ($0.60/h) | `upgradePolicy.supportType`, `DescribeClusterVersions` end of standard support (or the price table's version calendar), date the surcharge started | upgrade (manual) |
 | `log-ingestion-spike` | log group whose daily ingestion jumped above its own baseline | IncomingBytes baseline vs recent, jump date | find the change (manual) |
 | `log-group-infinite-retention` | "Never expire" log group with large storage | storedBytes, age | `put-retention-policy` |
@@ -240,6 +240,17 @@ let scanner = Scanner::with_registry(registry, Config::default());
 ```
 
 Use `FindingBuilder` to attach evidence, costs, confidence and risk, `Action`s for the plan, and `CostDriver`s so the spike explainer can link the finding. Set `CostDriver::amount` when a finding bills on several usage types, `cost_since` when you know when the cost started, and override `Detector::covers` so the explainer can tell "found nothing" from "never looked".
+
+### Idle means a low peak, not a low average
+
+A database that serves a nightly batch or a few bursts an hour has an hourly *average* CPU close to
+zero. An early run against a real account showed that judging by the average alone calls such
+databases idle. cloudsweep therefore also requests the CloudWatch `Maximum` statistic:
+
+- **idle** needs a low p95 *and* a peak below `cpu_idle_peak` (default 20%);
+- a **smaller size** needs a peak below `cpu_oversized_peak` (default 50%);
+- when no peak was measured (for example an older fixture), the finding is capped at
+  *medium* confidence and its evidence says so.
 
 ## Pricing
 
@@ -302,6 +313,11 @@ The fixtures live in [`scenarios/cost/monthly-bill-spike`](scenarios/cost/monthl
 - that ignore rules hold;
 - that the generated plan is dry-run by default, parses with `bash -n`, and never deletes a volume without a snapshot.
 
+**How much this proves.** The fixtures were written by the same author as the detectors, so passing
+them is a regression test, not a measure of accuracy. On the two bill-increase cases of a separate
+blind held-out set (not included in this repo) cloudsweep found neither cause: it reported the
+driver as "unexplained: no detector" instead of blaming something else.
+
 ## Development
 
 ```bash
@@ -328,3 +344,7 @@ The following are stubbed or not yet implemented:
 - **Live CloudTrail.** `LookupEvents` change dates are read from fixtures (`cloudtrail:LookupEvents` or a sibling `cloudtrail.jsonl`) only; the live inventory does not call CloudTrail yet, so live scans date a Bucket Key change from the KMS `CallCount` step instead.
 - **Usage-billed waste with no start date** (NAT bytes, log storage) is credited only for the growth of its share of the line (`w * delta / after`), a deliberately conservative estimate.
 - **Plan execution reports** (before/after cost verification).
+
+## License
+
+[MIT](LICENSE)
